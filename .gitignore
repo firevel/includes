@@ -1,0 +1,14 @@
+.idea
+.php_cs
+.php_cs.cache
+.php-cs-fixer.cache
+.phpunit.result.cache
+.phpunit.cache
+build
+composer.lock
+coverage
+docs
+phpstan.neon
+psalm.xml
+testbench.yaml
+vendor

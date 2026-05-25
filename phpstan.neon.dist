@@ -1,0 +1,7 @@
+parameters:
+    level: 5
+    paths:
+        - src
+        # Test models are included so the HasIncludes trait is analysed through
+        # a consumer (phpstan only analyses traits via the classes that use them).
+        - tests/Models
