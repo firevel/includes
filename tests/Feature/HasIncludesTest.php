@@ -2,6 +2,7 @@
 
 namespace Firevel\Includes\Tests\Feature;
 
+use Firevel\Includes\Tests\Models\ApiPost;
 use Firevel\Includes\Tests\Models\ConstrainedPost;
 use Firevel\Includes\Tests\Models\Post;
 use Firevel\Includes\Tests\TestCase;
@@ -76,11 +77,14 @@ class HasIncludesTest extends TestCase
 
     public function test_include_names_returns_gated_clean_names_for_transformers(): void
     {
-        // Existence-free here: no allowlist on Post, so names pass through.
+        // Existence-gated against the model (no allowlist on Post): real paths pass.
         $this->assertSame(
             ['comments', 'comments.replies'],
             Post::includeNames('comments.replies(limit:3)')
         );
+
+        // A bogus relation is dropped (existence), matching what withIncludes loads.
+        $this->assertSame(['comments'], Post::includeNames('comments,bogus'));
 
         // ConstrainedPost has an allowlist: "subject" is dropped, parameters stripped.
         $this->assertSame(
@@ -89,5 +93,38 @@ class HasIncludesTest extends TestCase
         );
 
         $this->assertSame([], Post::includeNames(null));
+    }
+
+    public function test_composes_with_visibleby_filterable_and_sortable_scopes(): void
+    {
+        $p1 = Post::create(['title' => 'P1']);
+        $c1 = $p1->comments()->create(['body' => 'c1', 'status' => 'active', 'visible' => true]);
+        $c2 = $p1->comments()->create(['body' => 'c2', 'status' => 'pending', 'visible' => true]);
+        $p1->comments()->create(['body' => 'c3', 'status' => 'closed', 'visible' => true]);   // filtered out
+        $p1->comments()->create(['body' => 'c4', 'status' => 'active', 'visible' => false]);  // visibleBy out
+
+        $p2 = Post::create(['title' => 'P2']);
+        $c5 = $p2->comments()->create(['body' => 'c5', 'status' => 'active', 'visible' => true]);
+        $p2->comments()->create(['body' => 'c6', 'status' => 'pending', 'visible' => false]); // visibleBy out
+
+        // visibleBy(visible) + filter(status in active,pending) + sort(-id) + limit(1), per parent.
+        $posts = ApiPost::withIncludes('comments(status:active,pending|sort:-id|limit:1)')
+            ->orderBy('id')
+            ->get();
+
+        $this->assertCount(2, $posts);
+
+        $p1Comments = $posts->firstWhere('id', $p1->id)->comments;
+        $this->assertCount(1, $p1Comments);                       // per-parent limit
+        $this->assertSame($c2->id, $p1Comments->first()->id);     // sort -id picked the newest of {c1,c2}
+        $this->assertSame('pending', $p1Comments->first()->status);
+
+        $p2Comments = $posts->firstWhere('id', $p2->id)->comments;
+        $this->assertCount(1, $p2Comments);
+        $this->assertSame($c5->id, $p2Comments->first()->id);     // c6 excluded by visibleBy
+        $this->assertTrue($p2Comments->every->visible);
+
+        // c1, c3, c4, c6 never load: filtered/hidden, or beyond the per-parent limit.
+        $this->assertNotContains($c1->id, $p1Comments->pluck('id')->all());
     }
 }

@@ -85,9 +85,9 @@ class Post extends Model
             $limit   = $parameters['limit'] ?? null;
             $filters = \Illuminate\Support\Arr::except($parameters, ['sort', 'limit']);
 
-            // Apply parameters however you like. With firevel/filterable +
-            // firevel/sortable this is typically:
-            //   $relationship->filter($filters)->sort($parameters['sort'] ?? '');
+            // Apply parameters however you like. To route them to
+            // firevel/filterable + firevel/sortable + visibleBy, see
+            // "Composing with filter, sort and visibility" below.
             if ($filters) {
                 $relationship->where($filters);
             }
@@ -126,6 +126,53 @@ return fractal($posts, $transformer)
 
 If you don't want the trait, the underlying [parser API](#the-contract) is
 always available.
+
+## Composing with filter, sort and visibility
+
+`firevel/includes` knows nothing about these scopes — your `includeConstraints()`
+(or `generateWith()` closure) wires them up. The closure receives the relation,
+so it can call whatever the related model supports. A convention-A router:
+
+```php
+protected function includeConstraints(mixed ...$context): \Closure
+{
+    [$user] = $context + [null];
+
+    return fn (array $parameters) => function ($relationship) use ($parameters, $user) {
+        $sort  = $parameters['sort']  ?? null;
+        $limit = $parameters['limit'] ?? null;
+
+        // Everything else is a filter. A comma value means "any of these",
+        // which firevel/filterable expresses through its `in` operator.
+        $filters = [];
+        foreach (\Illuminate\Support\Arr::except($parameters, ['sort', 'limit']) as $column => $value) {
+            $filters[$column] = str_contains((string) $value, ',') ? ['in' => $value] : $value;
+        }
+
+        $relationship->visibleBy($user);                          // authorization
+        if ($filters)        $relationship->filter($filters);     // firevel/filterable
+        if ($sort)           $relationship->sort($sort);          // firevel/sortable (comma string)
+        if ($limit !== null) $relationship->limit((int) $limit);  // per-parent on Laravel 11+
+
+        return $relationship;
+    };
+}
+```
+
+Things to know:
+
+- **filterable** applies `=` for a scalar value; *multiple* values go through its
+  `in` operator, so a comma value is mapped to `['in' => $value]` above —
+  filterable then explodes the comma into a `whereIn`. (A bare scalar with a
+  comma would be an equality match against the literal string.)
+- **sortable** consumes a comma-separated string directly (`-field` = descending),
+  so `sort:-created_at,name` needs no translation.
+- **visibleBy** takes the acting user, passed through as
+  `withIncludes($include, $user)`.
+- These scopes must exist on the **related** model being loaded. For a relation
+  whose model isn't filterable/sortable/visible, give it a simpler policy — that's
+  the per-related-model "chain of constraint types" (`$relationship->getRelated()`).
+- Clamp a client-supplied `limit` to a sane maximum.
 
 ## The contract
 
@@ -291,11 +338,11 @@ Where the grammar was ambiguous, the simplest defensible rule was chosen:
 2. **Parameter pairs split on the first colon only**, so a value may contain
    colons (`sort:created:desc` → `{sort: "created:desc"}`).
 3. **Parameters are pipe-separated (`|`) inside the parentheses.** A value may
-   therefore contain commas (used downstream for multiple values) but **cannot
-   contain a pipe**. This lines up with `firevel/filterable` and
-   `firevel/sortable`, which both `explode(',', …)` — so `status:active,pending`
-   becomes a `whereIn` and `sort:-created_at,name` becomes two sort fields, with
-   no translation needed.
+   therefore contain commas — the usual multi-value convention — but **cannot
+   contain a pipe**. Commas pass straight to `firevel/sortable`
+   (`sort:-created_at,name` → two fields) and feed `firevel/filterable`'s `in`
+   operator (which explodes them into a `whereIn`); see
+   [Composing with filter, sort and visibility](#composing-with-filter-sort-and-visibility).
 4. **A bare token with no colon is a boolean flag** (`comments(featured)` →
    `{featured: true}`).
 5. **Parameter values are returned as trimmed strings** (no numeric/bool

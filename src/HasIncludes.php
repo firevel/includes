@@ -65,9 +65,11 @@ trait HasIncludes
             return [];
         }
 
-        $parser = app(IncludesParser::class)->parseIncludes($include);
+        $model = app(static::class);
 
-        $allowed = app(static::class)->includeAllowlist();
+        $parser = app(IncludesParser::class)->setModel($model)->parseIncludes($include);
+
+        $allowed = $model->includeAllowlist();
 
         if ($allowed !== null) {
             $parser->setAllowedIncludes($allowed);
